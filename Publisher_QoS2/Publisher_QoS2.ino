@@ -1,0 +1,293 @@
+#include <WiFi.h>
+#include <WebSocketsClient.h>
+#include <ArduinoJson.h>
+#include <WiFiManager.h>
+#include <ESP32Servo.h>
+
+// ================== KONFIGURASI PIN (SESUAIKAN SENDIRI) ==================
+#define TRIG_PIN 5
+#define ECHO_PIN 18
+#define SERVO_PIN 13
+
+// ================== KONFIGURASI SENSOR & GERBANG ==================
+const float JARAK_DETEKSI_CM = 15.0;        // Jarak kendaraan terdeteksi (cm)
+const float JARAK_HYSTERESIS_CM = 20.0;     // Jarak kendaraan dianggap sudah lewat
+const uint8_t DEBOUNCE_COUNT = 3;           // Jumlah pembacaan berturut-turut untuk validasi
+const unsigned long BUKA_MINIMAL_MS = 3000; // Waktu minimal gerbang terbuka (ms)
+const unsigned long SENSOR_INTERVAL_MS = 100;
+
+const int SERVO_TUTUP = 0;                  // Sudut servo saat gerbang tertutup
+const int SERVO_BUKA  = 90;                 // Sudut servo saat gerbang terbuka
+
+// ================== KONFIGURASI BROKER IOTKU.ORG ==================
+const char* websocket_host = "iotku.org";
+const uint16_t websocket_port = 443;
+const char* sensorId = "00781";             // Sesuaikan dengan idsensor di iotku.org
+String passwd = "21204";                    // Sesuaikan dengan passkey di iotku.org
+
+WiFiManager wifiManager;
+WebSocketsClient webSocket;
+Servo gateServo;
+
+// ================== STATE GERBANG & KENDARAAN ==================
+enum GateState { GATE_CLOSED, GATE_OPEN };
+GateState gateState = GATE_CLOSED;
+
+uint8_t detectCounter = 0;
+unsigned long gateOpenedAt = 0;
+unsigned long lastSensorRead = 0;
+unsigned long totalMobil = 0;
+
+// ================== ANTRIAN & STATE QoS 2 ==================
+// QoS 2 (Exactly Once): PUBLISH -> PUBREC -> PUBREL -> PUBCOMP
+enum QoS2State { QOS2_IDLE, QOS2_WAIT_PUBREC, QOS2_WAIT_PUBCOMP };
+QoS2State qosState = QOS2_IDLE;
+
+struct EventItem {
+  unsigned long packetId;
+  unsigned long carCount;
+};
+
+const int QUEUE_SIZE = 20;
+EventItem eventQueue[QUEUE_SIZE];
+int qHead = 0, qTail = 0, qCount = 0;
+
+unsigned long nextPacketId = 1;
+EventItem activeEvent;
+unsigned long lastSendTime = 0;
+uint8_t retryCount = 0;
+
+const unsigned long ACK_TIMEOUT_MS = 5000;  // Batas tunggu PUBREC / PUBCOMP
+const uint8_t MAX_RETRY = 5;                // Maksimal percobaan ulang
+
+bool wsConnected = false;
+
+// ================== FUNGSI ANTRIAN ==================
+bool enqueueEvent(unsigned long carCount) {
+  if (qCount >= QUEUE_SIZE) {
+    Serial.println(F("[QUEUE] Antrian penuh, event tidak dapat ditambahkan!"));
+    return false;
+  }
+  eventQueue[qTail].packetId = nextPacketId++;
+  eventQueue[qTail].carCount = carCount;
+  qTail = (qTail + 1) % QUEUE_SIZE;
+  qCount++;
+  return true;
+}
+
+bool dequeueEvent(EventItem &out) {
+  if (qCount == 0) return false;
+  out = eventQueue[qHead];
+  qHead = (qHead + 1) % QUEUE_SIZE;
+  qCount--;
+  return true;
+}
+
+// ================== BACA ULTRASONIK HC-SR04 ==================
+float bacaJarakCm() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+
+  long duration = pulseIn(ECHO_PIN, HIGH, 25000); // Timeout 25 ms (~4.3 m)
+  if (duration == 0) return 999.0;                // Tidak ada pantulan
+  return (duration * 0.0343) / 2.0;
+}
+
+// ================== PENGIRIMAN QoS 2 ==================
+void kirimPublish(const EventItem &ev, bool isRetry) {
+  String payload = "P#DATA#" + String(ev.packetId) + "#" + String(ev.carCount);
+  webSocket.sendTXT(payload);
+  lastSendTime = millis();
+  Serial.print(isRetry ? F("[QoS2][RETRY] PUBLISH -> ") : F("[QoS2] PUBLISH -> "));
+  Serial.println(payload);
+}
+
+void kirimPubRel(unsigned long packetId, bool isRetry) {
+  String payload = "P#REL#" + String(packetId);
+  webSocket.sendTXT(payload);
+  lastSendTime = millis();
+  Serial.print(isRetry ? F("[QoS2][RETRY] PUBREL -> ") : F("[QoS2] PUBREL -> "));
+  Serial.println(payload);
+}
+
+void prosesAntrianQoS2() {
+  if (!wsConnected) return;
+
+  unsigned long now = millis();
+
+  if (qosState == QOS2_IDLE) {
+    if (dequeueEvent(activeEvent)) {
+      retryCount = 0;
+      qosState = QOS2_WAIT_PUBREC;
+      kirimPublish(activeEvent, false);
+    }
+    return;
+  }
+
+  // Cek timeout menunggu PUBREC atau PUBCOMP
+  if (now - lastSendTime > ACK_TIMEOUT_MS) {
+    if (retryCount < MAX_RETRY) {
+      retryCount++;
+      if (qosState == QOS2_WAIT_PUBREC) {
+        kirimPublish(activeEvent, true);
+      } else if (qosState == QOS2_WAIT_PUBCOMP) {
+        kirimPubRel(activeEvent.packetId, true);
+      }
+    } else {
+      Serial.print(F("[QoS2][GAGAL] Batas retry tercapai untuk Packet ID: "));
+      Serial.println(activeEvent.packetId);
+      qosState = QOS2_IDLE; // Lepas agar antrian berikutnya bisa jalan
+    }
+  }
+}
+
+// ================== PROSES PESAN DARI BROKER ==================
+void json_process(String jsontxt) {
+  JsonDocument doc;
+  DeserializationError error = deserializeJson(doc, jsontxt);
+  if (error) {
+    Serial.print(F("[ERROR] deserializeJson() gagal: "));
+    Serial.println(error.c_str());
+    return;
+  }
+
+  // Broker ACK: {"success":true,"pesan":"..."}
+  if (doc["success"].is<bool>()) {
+    return;
+  }
+
+  if (!doc["idsensor"].is<const char*>() || !doc["nilai"].is<const char*>()) {
+    return;
+  }
+
+  if (String(doc["idsensor"].as<const char*>()) != String(sensorId)) {
+    return;
+  }
+
+  String nilaiStr = String(doc["nilai"].as<const char*>());
+
+  // Abaikan echo pesan Publisher sendiri ("P#...")
+  if (nilaiStr.startsWith("P#")) {
+    return;
+  }
+
+  // Proses balasan dari Subscriber ("S#REC#<id>" atau "S#COMP#<id>")
+  if (nilaiStr.startsWith("S#REC#") && qosState == QOS2_WAIT_PUBREC) {
+    unsigned long recId = nilaiStr.substring(6).toInt();
+    if (recId == activeEvent.packetId) {
+      Serial.print(F("[QoS2] PUBREC diterima untuk ID: "));
+      Serial.println(recId);
+      retryCount = 0;
+      qosState = QOS2_WAIT_PUBCOMP;
+      kirimPubRel(activeEvent.packetId, false);
+    }
+  } else if (nilaiStr.startsWith("S#COMP#") && qosState == QOS2_WAIT_PUBCOMP) {
+    unsigned long compId = nilaiStr.substring(7).toInt();
+    if (compId == activeEvent.packetId) {
+      Serial.print(F("[QoS2] PUBCOMP diterima! Transaksi selesai untuk ID: "));
+      Serial.println(compId);
+      qosState = QOS2_IDLE;
+    }
+  }
+}
+
+void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
+  switch (type) {
+    case WStype_DISCONNECTED:
+      wsConnected = false;
+      Serial.println(F("[WebSocket] Disconnected"));
+      break;
+    case WStype_CONNECTED:
+      wsConnected = true;
+      Serial.printf("[WebSocket] Connected to: %s\n", payload);
+      break;
+    case WStype_TEXT:
+      json_process(String((char*)payload));
+      break;
+    case WStype_ERROR:
+      Serial.println(F("[WebSocket] Error occurred"));
+      break;
+    default:
+      break;
+  }
+}
+
+// ================== LOGIKA GERBANG & ULTRASONIK ==================
+void updateGerbang() {
+  unsigned long now = millis();
+  if (now - lastSensorRead < SENSOR_INTERVAL_MS) return;
+  lastSensorRead = now;
+
+  float jarak = bacaJarakCm();
+
+  if (gateState == GATE_CLOSED) {
+    if (jarak > 0 && jarak <= JARAK_DETEKSI_CM) {
+      detectCounter++;
+      if (detectCounter >= DEBOUNCE_COUNT) {
+        detectCounter = 0;
+        gateState = GATE_OPEN;
+        gateOpenedAt = now;
+        gateServo.write(SERVO_BUKA);
+
+        totalMobil++;
+        Serial.print(F("[GERBANG] Mobil terdeteksi ("));
+        Serial.print(jarak);
+        Serial.print(F(" cm). Gerbang DIBUKA. Total mobil: "));
+        Serial.println(totalMobil);
+
+        enqueueEvent(totalMobil);
+      }
+    } else {
+      detectCounter = 0;
+    }
+  } else if (gateState == GATE_OPEN) {
+    // Tutup gerbang jika waktu minimal buka tercapai DAN kendaraan sudah lewat
+    if ((now - gateOpenedAt >= BUKA_MINIMAL_MS) && (jarak > JARAK_HYSTERESIS_CM)) {
+      gateServo.write(SERVO_TUTUP);
+      gateState = GATE_CLOSED;
+      Serial.println(F("[GERBANG] Kendaraan sudah lewat. Gerbang DITUTUP."));
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+
+  gateServo.attach(SERVO_PIN);
+  gateServo.write(SERVO_TUTUP);
+
+  Serial.println(F("Connecting to Wi-Fi..."));
+  wifiManager.setConfigPortalTimeout(60);
+  if (!wifiManager.autoConnect("ESP32_Publisher_Gerbang")) {
+    Serial.println(F("Gagal terhubung ke WiFi, restart..."));
+    delay(5000);
+    ESP.restart();
+  }
+
+  Serial.println(F("WiFi Connected"));
+  Serial.print(F("IP Address: "));
+  Serial.println(WiFi.localIP());
+
+  String websocket_url = "/?idsensor=" + String(sensorId) + "&passkey=" + passwd;
+  Serial.print(F("Connecting WebSocket: "));
+  Serial.println(websocket_url);
+
+  webSocket.beginSSL(websocket_host, websocket_port, websocket_url.c_str());
+  webSocket.onEvent(webSocketEvent);
+  webSocket.setReconnectInterval(5000);
+
+  Serial.println(F("Publisher Gerbang Otomatis (QoS 2) siap..."));
+}
+
+void loop() {
+  webSocket.loop();
+  updateGerbang();
+  prosesAntrianQoS2();
+}
