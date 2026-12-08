@@ -4,7 +4,7 @@
 #include <WiFiManager.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
+#include <Adafruit_SH110X.h>
 
 // ================== KONFIGURASI PIN OLED (SESUAIKAN SENDIRI) ==================
 #define OLED_SDA 21
@@ -22,7 +22,7 @@ bool is_device = false;                     // Subscriber = listener
 
 WiFiManager wifiManager;
 WebSocketsClient webSocket;
-Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+Adafruit_SH1106G display = Adafruit_SH1106G(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
 // ================== STATE QoS 2 & DATA MOBIL ==================
 unsigned long totalMobil = 0;
@@ -35,14 +35,14 @@ bool wsConnected = false;
 // ================== UPDATE TAMPILAN OLED ==================
 void updateOLED() {
   display.clearDisplay();
-  display.setTextColor(SSD1306_WHITE);
+  display.setTextColor(SH110X_WHITE);
 
   // Header status koneksi
   display.setTextSize(1);
   display.setCursor(0, 0);
   display.print(F("IoT Gerbang | "));
   display.println(wsConnected ? F("ONLINE") : F("OFFLINE"));
-  display.drawLine(0, 10, SCREEN_WIDTH, 10, SSD1306_WHITE);
+  display.drawLine(0, 10, SCREEN_WIDTH, 10, SH110X_WHITE);
 
   // Label jumlah mobil
   display.setCursor(0, 16);
@@ -186,14 +186,14 @@ void setup() {
   Serial.begin(115200);
   delay(300);
 
-  // Inisialisasi OLED
+  // Inisialisasi OLED 1.3" SH1106
   Wire.begin(OLED_SDA, OLED_SCL);
-  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
-    Serial.println(F("OLED SSD1306 gagal diinisialisasi!"));
+  if (!display.begin(OLED_ADDR, true)) {
+    Serial.println(F("OLED SH1106 gagal diinisialisasi!"));
   } else {
     display.clearDisplay();
     display.setTextSize(1);
-    display.setTextColor(SSD1306_WHITE);
+    display.setTextColor(SH110X_WHITE);
     display.setCursor(0, 20);
     display.println(F("Connecting WiFi..."));
     display.display();
