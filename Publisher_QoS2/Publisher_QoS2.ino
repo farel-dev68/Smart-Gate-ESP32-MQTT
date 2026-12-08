@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <WiFiManager.h>
 #include <ESP32Servo.h>
+#include "secrets.h"
 
 // ================== KONFIGURASI PIN (SESUAIKAN SENDIRI) ==================
 #define TRIG_PIN 5
@@ -13,7 +14,7 @@
 const float JARAK_DETEKSI_CM = 15.0;        // Jarak kendaraan terdeteksi (cm)
 const float JARAK_HYSTERESIS_CM = 20.0;     // Jarak kendaraan dianggap sudah lewat
 const uint8_t DEBOUNCE_COUNT = 3;           // Jumlah pembacaan berturut-turut untuk validasi
-const unsigned long BUKA_MINIMAL_MS = 3000; // Waktu minimal gerbang terbuka (ms)
+const unsigned long BUKA_MINIMAL_MS = 1500; // Waktu minimal gerbang terbuka (ms)
 const unsigned long SENSOR_INTERVAL_MS = 100;
 
 const int SERVO_TUTUP = 0;                  // Sudut servo saat gerbang tertutup
@@ -22,8 +23,8 @@ const int SERVO_BUKA  = 90;                 // Sudut servo saat gerbang terbuka
 // ================== KONFIGURASI BROKER IOTKU.ORG ==================
 const char* websocket_host = "iotku.org";
 const uint16_t websocket_port = 443;
-const char* sensorId = "00781";             // Sesuaikan dengan idsensor di iotku.org
-String passwd = "21204";                    // Sesuaikan dengan passkey di iotku.org
+const char* sensorId = SECRET_SENSOR_ID;    // Diambil dari secrets.h
+String passwd = SECRET_PASSKEY;             // Diambil dari secrets.h
 
 WiFiManager wifiManager;
 WebSocketsClient webSocket;
@@ -57,8 +58,8 @@ EventItem activeEvent;
 unsigned long lastSendTime = 0;
 uint8_t retryCount = 0;
 
-const unsigned long ACK_TIMEOUT_MS = 5000;  // Batas tunggu PUBREC / PUBCOMP
-const uint8_t MAX_RETRY = 5;                // Maksimal percobaan ulang
+const unsigned long ACK_TIMEOUT_MS = 1500;  // Batas tunggu PUBREC / PUBCOMP (dipercepat 1.5 detik)
+const uint8_t MAX_RETRY = 3;                // Maksimal percobaan ulang
 
 bool wsConnected = false;
 
@@ -175,6 +176,9 @@ void json_process(String jsontxt) {
   }
 
   // Proses balasan dari Subscriber ("S#REC#<id>" atau "S#COMP#<id>")
+  Serial.print(F("[RX Subscriber] "));
+  Serial.println(nilaiStr);
+
   if (nilaiStr.startsWith("S#REC#") && qosState == QOS2_WAIT_PUBREC) {
     unsigned long recId = nilaiStr.substring(6).toInt();
     if (recId == activeEvent.packetId) {
@@ -264,6 +268,9 @@ void setup() {
   gateServo.write(SERVO_TUTUP);
 
   Serial.println(F("Connecting to Wi-Fi..."));
+  // Hapus SSID & password WiFi yang tersimpan agar portal konfigurasi muncul kembali
+  // (Setelah selesai setting WiFi baru, beri komentar '//' pada baris resetSettings() jika tidak ingin reset setiap reboot)
+  // wifiManager.resetSettings();
   wifiManager.setConfigPortalTimeout(60);
   if (!wifiManager.autoConnect("ESP32_Publisher_Gerbang")) {
     Serial.println(F("Gagal terhubung ke WiFi, restart..."));
@@ -281,7 +288,7 @@ void setup() {
 
   webSocket.beginSSL(websocket_host, websocket_port, websocket_url.c_str());
   webSocket.onEvent(webSocketEvent);
-  webSocket.setReconnectInterval(5000);
+  webSocket.setReconnectInterval(3000);
 
   Serial.println(F("Publisher Gerbang Otomatis (QoS 2) siap..."));
 }

@@ -5,6 +5,7 @@
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SH110X.h>
+#include "secrets.h"
 
 // ================== KONFIGURASI PIN OLED (SESUAIKAN SENDIRI) ==================
 #define OLED_SDA 21
@@ -16,8 +17,8 @@
 // ================== KONFIGURASI BROKER IOTKU.ORG ==================
 const char* websocket_host = "iotku.org";
 const uint16_t websocket_port = 443;
-const char* sensorId = "00781";             // HARUS SAMA dengan idsensor Publisher
-String passwd = "21204";                    // HARUS SAMA dengan passkey Publisher
+const char* sensorId = SECRET_SENSOR_ID;    // Diambil dari secrets.h
+String passwd = SECRET_PASSKEY;             // Diambil dari secrets.h
 bool is_device = false;                     // Subscriber = listener
 
 WiFiManager wifiManager;
@@ -188,6 +189,7 @@ void setup() {
 
   // Inisialisasi OLED 1.3" SH1106
   Wire.begin(OLED_SDA, OLED_SCL);
+  Wire.setClock(400000); // Fast I2C (400 kHz) agar refresh OLED tidak menghambat WebSocket
   if (!display.begin(OLED_ADDR, true)) {
     Serial.println(F("OLED SH1106 gagal diinisialisasi!"));
   } else {
@@ -200,6 +202,9 @@ void setup() {
   }
 
   Serial.println(F("Connecting to Wi-Fi..."));
+  // Hapus SSID & password WiFi yang tersimpan agar portal konfigurasi muncul kembali
+  // (Setelah selesai setting WiFi baru, beri komentar '//' pada baris resetSettings() jika tidak ingin reset setiap reboot)
+  // wifiManager.resetSettings();
   wifiManager.setConfigPortalTimeout(60);
   if (!wifiManager.autoConnect("ESP32_Subscriber_OLED")) {
     Serial.println(F("Gagal terhubung ke WiFi, restart..."));
@@ -219,7 +224,7 @@ void setup() {
 
   webSocket.beginSSL(websocket_host, websocket_port, websocket_url.c_str());
   webSocket.onEvent(webSocketEvent);
-  webSocket.setReconnectInterval(5000);
+  webSocket.setReconnectInterval(3000);
 
   Serial.println(F("Subscriber OLED (QoS 2) siap menerima data..."));
 }
