@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Monitor Gerbang Parkir — iotku.org QoS 2</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+          <path d="M9 17V7h4a3 3 0 0 1 0 6H9"></path>
+        </svg>
+        <div class="brand-text">
+          <h1>Monitor Gerbang Parkir</h1>
+          <p class="subtitle">Broker WebSocket iotku.org dengan protokol QoS 2</p>
+        </div>
+      </div>
+      <div class="connection-badge" id="connectionBadge">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="statusText">Terputus</span>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      <!-- Kolom Kiri: Kapasitas & Visual 10 Slot Parkir -->
+      <section class="card occupancy-card">
+        <div class="card-header">
+          <div>
+            <span class="label-muted">Kapasitas saat ini</span>
+            <div class="counter-row">
+              <span class="counter-value" id="carCountValue">0</span>
+              <span class="counter-max">/ 10</span>
+            </div>
+          </div>
+          <div class="capacity-state" id="capacityState">Tersedia 10 slot</div>
+        </div>
+
+        <div class="bay-section">
+          <div class="bay-header">
+            <span class="label-muted">Denah slot parkir</span>
+            <div class="bay-legend">
+              <span class="legend-item"><span class="legend-swatch occupied"></span>Terisi</span>
+              <span class="legend-item"><span class="legend-swatch empty"></span>Kosong</span>
+            </div>
+          </div>
+          <div class="bay-grid" id="bayGrid" aria-label="Status 10 slot parkir"></div>
+        </div>
+
+        <div class="telemetry-strip">
+          <div class="telemetry-item">
+            <span class="label-muted">Status QoS 2</span>
+            <span class="mono-value" id="qosStatusText">Menunggu koneksi</span>
+          </div>
+          <div class="telemetry-item">
+            <span class="label-muted">Packet ID terakhir</span>
+            <span class="mono-value" id="lastPacketText">-</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Kolom Kanan: Koneksi & Log -->
+      <div class="side-column">
+        <section class="card config-card">
+          <div class="card-title-row">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 20h9"></path>
+              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+            </svg>
+            <h2>Pengaturan broker</h2>
+          </div>
+
+          <form id="configForm" class="config-form">
+            <div class="field-row">
+              <div class="field">
+                <label for="sensorIdInput">Sensor ID</label>
+                <input type="text" id="sensorIdInput" placeholder="00654" autocomplete="off" required>
+              </div>
+              <div class="field">
+                <label for="passkeyInput">Passkey</label>
+                <input type="password" id="passkeyInput" placeholder="••••••" autocomplete="off" required>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="modeSelect">Peran perangkat</label>
+              <select id="modeSelect">
+                <option value="qos2">Subscriber QoS 2 (kirim ACK)</option>
+                <option value="monitor">Monitor saja (tanpa ACK)</option>
+              </select>
+              <p class="field-hint">Pilih Monitor saja jika ESP32 OLED juga sedang menyala agar tidak berebut ACK.</p>
+            </div>
+
+            <div class="button-row">
+              <button type="submit" class="btn btn-primary" id="connectBtn">Hubungkan</button>
+              <button type="button" class="btn btn-secondary" id="disconnectBtn" disabled>Putuskan</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="card log-card">
+          <div class="log-header">
+            <div class="card-title-row">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 12h4l3-7 4 14 3-7h2"></path>
+              </svg>
+              <h2>Log transaksi</h2>
+            </div>
+            <button type="button" class="btn-text" id="clearLogBtn">Bersihkan</button>
+          </div>
+          <ul class="log-list" id="logList">
+            <li class="log-empty">Belum ada pesan diterima</li>
+          </ul>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
