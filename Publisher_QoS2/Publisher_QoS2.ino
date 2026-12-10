@@ -17,6 +17,7 @@ const float JARAK_DETEKSI_CM = 15.0;        // Jarak kendaraan terdeteksi (cm)
 const float JARAK_HYSTERESIS_CM = 20.0;     // Jarak kendaraan dianggap sudah lewat
 const uint8_t DEBOUNCE_COUNT = 3;           // Jumlah pembacaan berturut-turut untuk validasi
 const unsigned long BUKA_MINIMAL_MS = 1500; // Waktu minimal gerbang terbuka (ms)
+const unsigned long JEDA_SETELAH_KELUAR_MS = 3000; // Jeda 3 detik setelah mobil keluar sebelum deteksi masuk aktif lagi
 const unsigned long SENSOR_INTERVAL_MS = 100;
 
 const int SERVO_TUTUP = 0;                  // Sudut servo saat gerbang tertutup
@@ -33,11 +34,18 @@ WebSocketsClient webSocket;
 Servo gateServo;
 
 // ================== STATE GERBANG & KENDARAAN ==================
-enum GateState { GATE_CLOSED, GATE_OPEN };
+enum GateState {
+  GATE_CLOSED,          // Gerbang tertutup, menunggu mobil masuk atau tombol keluar
+  GATE_OPEN,            // Gerbang terbuka untuk mobil masuk
+  GATE_EXIT_WAIT_CAR,   // Gerbang terbuka oleh tombol keluar, menunggu mobil terdeteksi HC-SR04
+  GATE_EXIT_PASSING     // Mobil keluar terdeteksi HC-SR04, menunggu mobil selesai lewat lalu tutup
+};
 GateState gateState = GATE_CLOSED;
 
 uint8_t detectCounter = 0;
 unsigned long gateOpenedAt = 0;
+unsigned long exitClosedAt = 0;
+bool exitCooldownActive = false;
 unsigned long lastSensorRead = 0;
 unsigned long lastFullLogAt = 0;
 unsigned long totalMobil = 0;               // Jumlah mobil yang sedang terparkir (0..MAX_SLOT_PARKIR)
@@ -237,6 +245,15 @@ void updateGerbang() {
   float jarak = bacaJarakCm();
 
   if (gateState == GATE_CLOSED) {
+    // Jeda 3 detik setelah mobil keluar agar sensor masuk tidak langsung memicu gerbang terbuka lagi
+    if (exitCooldownActive) {
+      if (now - exitClosedAt < JEDA_SETELAH_KELUAR_MS) {
+        detectCounter = 0;
+        return;
+      }
+      exitCooldownActive = false;
+    }
+
     if (jarak > 0 && jarak <= JARAK_DETEKSI_CM) {
       detectCounter++;
       if (detectCounter >= DEBOUNCE_COUNT) {
@@ -272,11 +289,35 @@ void updateGerbang() {
       detectCounter = 0;
     }
   } else if (gateState == GATE_OPEN) {
-    // Tutup gerbang jika waktu minimal buka tercapai DAN kendaraan sudah lewat
+    // Tutup gerbang jika waktu minimal buka tercapai DAN kendaraan masuk sudah lewat
     if ((now - gateOpenedAt >= BUKA_MINIMAL_MS) && (jarak > JARAK_HYSTERESIS_CM)) {
       gateServo.write(SERVO_TUTUP);
       gateState = GATE_CLOSED;
-      Serial.println(F("[GERBANG] Kendaraan sudah lewat. Gerbang DITUTUP."));
+      Serial.println(F("[GERBANG] Kendaraan masuk sudah lewat. Gerbang DITUTUP."));
+    }
+  } else if (gateState == GATE_EXIT_WAIT_CAR) {
+    // Tunggu HC-SR04 mendeteksi kendaraan yang sedang keluar
+    if (jarak > 0 && jarak <= JARAK_DETEKSI_CM) {
+      detectCounter++;
+      if (detectCounter >= DEBOUNCE_COUNT) {
+        detectCounter = 0;
+        gateState = GATE_EXIT_PASSING;
+        Serial.print(F("[KELUAR] Kendaraan terdeteksi HC-SR04 ("));
+        Serial.print(jarak);
+        Serial.println(F(" cm). Menunggu lewat..."));
+      }
+    } else {
+      detectCounter = 0;
+    }
+  } else if (gateState == GATE_EXIT_PASSING) {
+    // Setelah kendaraan keluar melewati sensor, tutup gerbang kembali dan aktifkan jeda 3 detik
+    if (jarak > JARAK_HYSTERESIS_CM) {
+      gateServo.write(SERVO_TUTUP);
+      gateState = GATE_CLOSED;
+      exitClosedAt = now;
+      exitCooldownActive = true;
+      detectCounter = 0;
+      Serial.println(F("[KELUAR] Kendaraan sudah lewat. Gerbang DITUTUP (jeda 3 detik)."));
     }
   }
 }
@@ -297,9 +338,18 @@ void updateTombolKeluar() {
 
       // Aktif LOW (INPUT_PULLUP: tombol ditekan = LOW)
       if (stableBtnState == LOW) {
+        if (gateState != GATE_CLOSED) {
+          Serial.println(F("[KELUAR] Gerbang masih aktif, tunggu gerbang tertutup."));
+          return;
+        }
         if (totalMobil > 0) {
           totalMobil--;
-          Serial.print(F("[KELUAR] Mobil keluar. Terisi: "));
+          detectCounter = 0;
+          gateState = GATE_EXIT_WAIT_CAR;
+          gateOpenedAt = now;
+          gateServo.write(SERVO_BUKA);
+
+          Serial.print(F("[KELUAR] Tombol ditekan, gerbang DIBUKA. Terisi: "));
           Serial.print(totalMobil);
           Serial.print(F("/"));
           Serial.println(MAX_SLOT_PARKIR);
