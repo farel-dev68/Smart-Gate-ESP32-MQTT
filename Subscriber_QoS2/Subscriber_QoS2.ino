@@ -25,7 +25,8 @@ WiFiManager wifiManager;
 WebSocketsClient webSocket;
 Adafruit_SH1106G display = Adafruit_SH1106G(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
-// ================== STATE QoS 2 & DATA MOBIL ==================
+// ================== KONFIGURASI PARKIR & STATE QoS 2 ==================
+const unsigned long MAX_SLOT_PARKIR = 10;   // Kapasitas maksimal slot parkir
 unsigned long totalMobil = 0;
 unsigned long lastCommittedPacketId = 0;
 unsigned long pendingPacketId = 0;
@@ -41,18 +42,40 @@ void updateOLED() {
   // Header status koneksi
   display.setTextSize(1);
   display.setCursor(0, 0);
-  display.print(F("IoT Gerbang | "));
+  display.print(F("Parkir | "));
   display.println(wsConnected ? F("ONLINE") : F("OFFLINE"));
   display.drawLine(0, 10, SCREEN_WIDTH, 10, SH110X_WHITE);
 
-  // Label jumlah mobil
-  display.setCursor(0, 16);
-  display.println(F("Mobil Masuk:"));
+  if (totalMobil >= MAX_SLOT_PARKIR) {
+    // Tampilan saat slot parkir penuh (10/10)
+    display.setTextSize(1);
+    display.setCursor(0, 14);
+    display.print(F("Slot: "));
+    display.print(totalMobil);
+    display.print(F("/"));
+    display.println(MAX_SLOT_PARKIR);
 
-  // Angka besar jumlah mobil
-  display.setTextSize(3);
-  display.setCursor(0, 28);
-  display.println(totalMobil);
+    display.setTextSize(2);
+    display.setCursor(0, 28);
+    display.println(F("PARKIR"));
+    display.setCursor(0, 44);
+    display.setTextSize(1);
+    display.println(F("SUDAH PENUH!"));
+  } else {
+    // Tampilan normal saat masih ada slot tersedia
+    display.setTextSize(1);
+    display.setCursor(0, 14);
+    display.print(F("Terisi (Sisa "));
+    display.print(MAX_SLOT_PARKIR - totalMobil);
+    display.println(F("):"));
+
+    display.setTextSize(3);
+    display.setCursor(0, 26);
+    display.print(totalMobil);
+    display.setTextSize(1);
+    display.print(F(" /"));
+    display.println(MAX_SLOT_PARKIR);
+  }
 
   // Status QoS 2 di bagian bawah
   display.setTextSize(1);

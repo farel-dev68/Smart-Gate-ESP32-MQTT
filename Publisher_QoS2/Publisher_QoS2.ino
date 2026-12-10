@@ -9,8 +9,10 @@
 #define TRIG_PIN 5
 #define ECHO_PIN 18
 #define SERVO_PIN 13
+#define BTN_KELUAR_PIN 4                    // Push button mobil keluar (GPIO 4 ke GND, INPUT_PULLUP)
 
-// ================== KONFIGURASI SENSOR & GERBANG ==================
+// ================== KONFIGURASI SENSOR, PARKIR & GERBANG ==================
+const unsigned long MAX_SLOT_PARKIR = 10;   // Kapasitas maksimal slot parkir
 const float JARAK_DETEKSI_CM = 15.0;        // Jarak kendaraan terdeteksi (cm)
 const float JARAK_HYSTERESIS_CM = 20.0;     // Jarak kendaraan dianggap sudah lewat
 const uint8_t DEBOUNCE_COUNT = 3;           // Jumlah pembacaan berturut-turut untuk validasi
@@ -37,7 +39,14 @@ GateState gateState = GATE_CLOSED;
 uint8_t detectCounter = 0;
 unsigned long gateOpenedAt = 0;
 unsigned long lastSensorRead = 0;
-unsigned long totalMobil = 0;
+unsigned long lastFullLogAt = 0;
+unsigned long totalMobil = 0;               // Jumlah mobil yang sedang terparkir (0..MAX_SLOT_PARKIR)
+
+// State debounce push button keluar
+int lastBtnState = HIGH;
+int stableBtnState = HIGH;
+unsigned long lastBtnDebounceAt = 0;
+const unsigned long BTN_DEBOUNCE_MS = 50;
 
 // ================== ANTRIAN & STATE QoS 2 ==================
 // QoS 2 (Exactly Once): PUBLISH -> PUBREC -> PUBREL -> PUBCOMP
@@ -232,15 +241,30 @@ void updateGerbang() {
       detectCounter++;
       if (detectCounter >= DEBOUNCE_COUNT) {
         detectCounter = 0;
+
+        if (totalMobil >= MAX_SLOT_PARKIR) {
+          if (now - lastFullLogAt >= 2000) {
+            lastFullLogAt = now;
+            Serial.print(F("[GERBANG] PARKIR PENUH ("));
+            Serial.print(totalMobil);
+            Serial.print(F("/"));
+            Serial.print(MAX_SLOT_PARKIR);
+            Serial.println(F(")! Gerbang tetap TERTUTUP."));
+          }
+          return;
+        }
+
         gateState = GATE_OPEN;
         gateOpenedAt = now;
         gateServo.write(SERVO_BUKA);
 
         totalMobil++;
-        Serial.print(F("[GERBANG] Mobil terdeteksi ("));
+        Serial.print(F("[GERBANG] Mobil masuk terdeteksi ("));
         Serial.print(jarak);
-        Serial.print(F(" cm). Gerbang DIBUKA. Total mobil: "));
-        Serial.println(totalMobil);
+        Serial.print(F(" cm). Gerbang DIBUKA. Terisi: "));
+        Serial.print(totalMobil);
+        Serial.print(F("/"));
+        Serial.println(MAX_SLOT_PARKIR);
 
         enqueueEvent(totalMobil);
       }
@@ -257,12 +281,45 @@ void updateGerbang() {
   }
 }
 
+// ================== LOGIKA TOMBOL MOBIL KELUAR (GPIO 4 -> GND) ==================
+void updateTombolKeluar() {
+  int reading = digitalRead(BTN_KELUAR_PIN);
+  unsigned long now = millis();
+
+  if (reading != lastBtnState) {
+    lastBtnDebounceAt = now;
+    lastBtnState = reading;
+  }
+
+  if ((now - lastBtnDebounceAt) >= BTN_DEBOUNCE_MS) {
+    if (reading != stableBtnState) {
+      stableBtnState = reading;
+
+      // Aktif LOW (INPUT_PULLUP: tombol ditekan = LOW)
+      if (stableBtnState == LOW) {
+        if (totalMobil > 0) {
+          totalMobil--;
+          Serial.print(F("[KELUAR] Mobil keluar. Terisi: "));
+          Serial.print(totalMobil);
+          Serial.print(F("/"));
+          Serial.println(MAX_SLOT_PARKIR);
+
+          enqueueEvent(totalMobil);
+        } else {
+          Serial.println(F("[KELUAR] Parkiran sudah kosong (0/10)."));
+        }
+      }
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(300);
 
   pinMode(TRIG_PIN, OUTPUT);
   pinMode(ECHO_PIN, INPUT);
+  pinMode(BTN_KELUAR_PIN, INPUT_PULLUP);
 
   gateServo.attach(SERVO_PIN);
   gateServo.write(SERVO_TUTUP);
@@ -295,6 +352,7 @@ void setup() {
 
 void loop() {
   webSocket.loop();
+  updateTombolKeluar();
   updateGerbang();
   prosesAntrianQoS2();
 }
